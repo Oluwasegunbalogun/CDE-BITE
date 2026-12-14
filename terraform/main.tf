@@ -30,3 +30,39 @@ resource "azurerm_storage_container" "cdebite" {
   storage_account_id    = azurerm_storage_account.cdebite.id
   container_access_type = "private"
 }
+resource "azurerm_storage_data_lake_gen2_path" "bronze" {
+  path               = "bronze"
+  filesystem_name    = azurerm_storage_container.cdebite.name
+  storage_account_id = azurerm_storage_account.cdebite.id
+  resource           = "directory"
+}
+resource "azurerm_storage_data_lake_gen2_path" "s3" {
+  path               = "bronze/s3"
+  filesystem_name    = azurerm_storage_container.cdebite.name
+  storage_account_id = azurerm_storage_account.cdebite.id
+  resource           = "directory"
+
+  depends_on = [
+    azurerm_storage_data_lake_gen2_path.bronze
+  ]
+}
+resource "azurerm_storage_data_lake_gen2_path" "postgres" {
+  path               = "bronze/postgres"
+  filesystem_name    = azurerm_storage_container.cdebite.name
+  storage_account_id = azurerm_storage_account.cdebite.id
+  resource           = "directory"
+
+  depends_on = [
+    azurerm_storage_data_lake_gen2_path.bronze
+  ]
+}
+resource "azurerm_storage_data_lake_gen2_path" "google_sheets" {
+  path               = "bronze/google_sheets"
+  filesystem_name    = azurerm_storage_container.cdebite.name
+  storage_account_id = azurerm_storage_account.cdebite.id
+  resource           = "directory"
+
+  depends_on = [
+    azurerm_storage_data_lake_gen2_path.bronze
+  ]
+}

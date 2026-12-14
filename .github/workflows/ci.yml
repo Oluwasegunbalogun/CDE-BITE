@@ -1,7 +1,11 @@
-﻿name: CDE-BITE CI
+name: CDE-BITE CI
 
 on:
   push:
+    branches:
+      - main
+
+  pull_request:
     branches:
       - main
 
@@ -17,5 +21,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Show working directory
-        run: pwd
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+        working-directory: terraform
+
+      - name: Initialize Terraform
+        run: terraform init -backend=false -input=false
+        working-directory: terraform
+
+      - name: Check Terraform validity
+        run: terraform validate
+        working-directory: terraform

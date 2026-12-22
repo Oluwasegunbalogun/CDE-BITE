@@ -17,7 +17,7 @@ terraform {
 
 provider "azurerm" {
   features {}
-  subscription_id = "90bfa97c-3005-4955-8b20-572ecfb4d4b8"
+  subscription_id = "907459a2-aff6-4716-8b4d-50dee86bf640"
 }
 
 provider "airbyte" {

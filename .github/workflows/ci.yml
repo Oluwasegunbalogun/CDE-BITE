@@ -1,20 +1,34 @@
+﻿
 name: CDE-BITE CI
 
 on:
   push:
     branches:
       - main
+      - 'submission/**'
 
   pull_request:
     branches:
       - main
 
+  workflow_dispatch:
+
 permissions:
   contents: read
 
+concurrency:
+  group: cde-bite-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  repository_checks:
+
+  # ----------------------------------------
+  # 1. TERRAFORM VALIDATION
+  # ----------------------------------------
+  terraform:
+    name: Terraform Checks
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,6 +46,114 @@ jobs:
         run: terraform init -backend=false -input=false
         working-directory: terraform
 
-      - name: Check Terraform validity
+      - name: Validate Terraform
         run: terraform validate
         working-directory: terraform
+
+  # ----------------------------------------
+  # 2. PYTHON VALIDATION
+  # ----------------------------------------
+  python:
+    name: Python Syntax Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Check Python syntax
+        run: python -m compileall -q dags
+
+  # ----------------------------------------
+  # 3. DBT VALIDATION
+  # ----------------------------------------
+  dbt:
+    name: dbt Project Checks
+    runs-on: ubuntu-latest
+
+    env:
+      DBT_PROFILES_DIR: ${{ runner.temp }}/dbt-profiles
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dbt
+        run: |
+          python -m pip install --upgrade pip
+          pip install dbt-core==1.12.7 dbt-databricks==1.13.1
+
+      - name: Create temporary dbt profile
+        shell: bash
+        run: |
+          mkdir -p "$DBT_PROFILES_DIR"
+
+          cat > "$DBT_PROFILES_DIR/profiles.yml" <<'EOF'
+          cdebite_dbt:
+            target: ci
+            outputs:
+              ci:
+                type: databricks
+                catalog: cdebite
+                schema: ci
+                host: placeholder.azuredatabricks.net
+                http_path: /sql/1.0/warehouses/placeholder
+                token: placeholder
+                threads: 1
+          EOF
+
+      - name: Install dbt packages
+        shell: bash
+        run: |
+          if [ -f dbt/cdebite_dbt/packages.yml ]; then
+            dbt deps \
+              --project-dir dbt/cdebite_dbt \
+              --profiles-dir "$DBT_PROFILES_DIR"
+          else
+            echo "No dbt packages.yml found. Skipping dbt deps."
+          fi
+
+      - name: Parse dbt project
+        run: |
+          dbt parse \
+            --no-partial-parse \
+            --project-dir dbt/cdebite_dbt \
+            --profiles-dir "$DBT_PROFILES_DIR"
+
+  # ----------------------------------------
+  # 4. AIRFLOW DAG VALIDATION AND DOCKER BUILD
+  # ----------------------------------------
+  airflow_docker:
+    name: Airflow DAG and Docker Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build Airflow Docker image
+        run: docker build -t cde-bite-airflow:ci .
+
+      - name: Validate Airflow DAG imports
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/dags:/opt/airflow/dags" \
+            -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
+            cde-bite-airflow:ci \
+            python -c "from airflow.models import DagBag; bag = DagBag(dag_folder='/opt/airflow/dags'); print('DAGs loaded:', len(bag.dags)); print('Import errors:', bag.import_errors); assert len(bag.dags) > 0, 'No DAGs discovered'; assert not bag.import_errors, 'DAG import errors found'"

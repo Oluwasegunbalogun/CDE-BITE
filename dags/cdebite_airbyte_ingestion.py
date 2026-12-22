@@ -4,9 +4,7 @@ import subprocess
 import time
 
 import requests
-
-from airflow.decorators import dag, task
-from airflow.hooks.base import BaseHook
+from airflow.sdk import dag, task, BaseHook
 
 
 # --------------------------------------------------
@@ -14,8 +12,7 @@ from airflow.hooks.base import BaseHook
 # --------------------------------------------------
 
 WORKSPACE_ID = "1d4d79bd-2d50-4b83-97fa-907710eaeb0f"
-
-DATABRICKS_JOB_ID = 21031336484635
+DATABRICKS_JOB_ID = 1072760550084797
 
 AIRBYTE_POLL_INTERVAL = 15
 DATABRICKS_POLL_INTERVAL = 30
@@ -34,52 +31,45 @@ DATABRICKS_TERMINAL_STATES = {
     "INTERNAL_ERROR",
 }
 
-DBT_PROJECT_DIR = "/opt/airflow/dbt/cdebite_dbt"
-DBT_PROFILES_DIR = "/opt/airflow/config/dbt"
-
 
 # --------------------------------------------------
-# AIRBYTE CONNECTION
+# CONNECTION HELPERS
 # --------------------------------------------------
 
 def get_airbyte_session():
+    connection = BaseHook.get_connection("airbyte_local")
 
-    conn = BaseHook.get_connection("airbyte_local")
-
-    host = conn.host.rstrip("/")
+    scheme = connection.schema or "http"
+    host = connection.host.rstrip("/")
 
     if not host.startswith(("http://", "https://")):
-        schema = conn.schema or "http"
-        host = f"{schema}://{host}"
+        host = f"{scheme}://{host}"
 
-    if conn.port:
-        host = f"{host}:{conn.port}"
+    base_url = host
+
+    if connection.port:
+        base_url = f"{base_url}:{connection.port}"
 
     session = requests.Session()
-    session.auth = (conn.login, conn.password)
+    session.auth = (connection.login, connection.password)
     session.headers.update({
         "Content-Type": "application/json"
     })
 
-    return session, host
+    return session, base_url
 
-
-# --------------------------------------------------
-# DATABRICKS CONNECTION
-# --------------------------------------------------
 
 def get_databricks_session():
+    connection = BaseHook.get_connection("databricks_cdebite")
 
-    conn = BaseHook.get_connection("databricks_cdebite")
-
-    host = conn.host.rstrip("/")
+    host = connection.host.rstrip("/")
 
     if not host.startswith(("http://", "https://")):
         host = f"https://{host}"
 
     session = requests.Session()
     session.headers.update({
-        "Authorization": f"Bearer {conn.password}",
+        "Authorization": f"Bearer {connection.password}",
         "Content-Type": "application/json",
     })
 
@@ -87,144 +77,163 @@ def get_databricks_session():
 
 
 # --------------------------------------------------
-# TASK 1: RUN AIRBYTE
+# DAG DEFINITION
 # --------------------------------------------------
 
 @dag(
     dag_id="cdebite_airbyte_ingestion",
-    description="Airbyte ingestion, Databricks Bronze and dbt build",
-    start_date=datetime(2026, 12, 21),
+    start_date=datetime(2026, 12, 20),
     schedule=None,
     catchup=False,
-    default_args={
-        "owner": "airflow",
-        "retries": 1,
-        "retry_delay": timedelta(minutes=2),
-    },
     tags=["cdebite", "airbyte", "databricks", "dbt"],
 )
 def cdebite_airbyte_ingestion():
 
-    @task
+    # --------------------------------------------------
+    # TASK 1: AIRBYTE INGESTION
+    # --------------------------------------------------
+
+    @task(execution_timeout=timedelta(hours=3))
     def run_airbyte():
 
         session, base_url = get_airbyte_session()
 
-        # Find connections in the CDE-BITE workspace.
+        # Discover active connections
+
         response = session.post(
             f"{base_url}/api/v1/connections/list",
-            json={
-                "workspaceId": WORKSPACE_ID
-            },
+            json={"workspaceId": WORKSPACE_ID},
             timeout=30,
         )
-
         response.raise_for_status()
 
         connections = response.json().get("connections", [])
 
         active_connections = [
-            connection
+            {
+                "name": connection["name"],
+                "connectionId": connection["connectionId"],
+            }
             for connection in connections
-            if connection.get("status") == "active"
+            if connection.get("status", "").lower() == "active"
         ]
 
-        # No active connections is an accepted condition.
-        # Existing Landing data will feed the Bronze task.
         if not active_connections:
-            print(
-                "No active Airbyte connections. "
-                "Continuing with existing Landing data."
+            raise ValueError(
+                "No active Airbyte connections found."
             )
-            return []
 
-        completed_jobs = []
+        print(
+            f"Found {len(active_connections)} active connections."
+        )
+
+        # Trigger all active connections
+
+        jobs = []
 
         for connection in active_connections:
 
-            connection_id = connection["connectionId"]
-
-            connection_name = connection.get(
-                "name",
-                connection_id,
-            )
-
-            print(f"Starting Airbyte sync: {connection_name}")
-
-            sync_response = session.post(
+            response = session.post(
                 f"{base_url}/api/v1/connections/sync",
                 json={
-                    "connectionId": connection_id
+                    "connectionId": connection["connectionId"]
                 },
                 timeout=30,
             )
+            response.raise_for_status()
 
-            sync_response.raise_for_status()
+            job = response.json()["job"]
 
-            job_id = sync_response.json()["job"]["id"]
-
-            start_time = time.time()
-
-            while True:
-
-                if time.time() - start_time > MAX_WAIT_SECONDS:
-                    raise TimeoutError(
-                        f"Airbyte job timed out: {connection_name}"
-                    )
-
-                job_response = session.post(
-                    f"{base_url}/api/v1/jobs/get",
-                    json={
-                        "id": job_id
-                    },
-                    timeout=30,
-                )
-
-                job_response.raise_for_status()
-
-                job = job_response.json()["job"]
-
-                status = job.get("status", "").lower()
-
-                print(
-                    f"Airbyte connection: {connection_name}, "
-                    f"job: {job_id}, status: {status}"
-                )
-
-                if status in AIRBYTE_TERMINAL_STATUSES:
-                    break
-
-                time.sleep(AIRBYTE_POLL_INTERVAL)
-
-            if status != "succeeded":
-                raise RuntimeError(
-                    f"Airbyte sync failed for {connection_name}. "
-                    f"Final status: {status}"
-                )
-
-            completed_jobs.append({
-                "connection_id": connection_id,
-                "connection_name": connection_name,
-                "job_id": job_id,
-                "status": status,
+            jobs.append({
+                "name": connection["name"],
+                "connectionId": connection["connectionId"],
+                "jobId": job["id"],
             })
 
+            print(
+                f"Triggered {connection['name']}. "
+                f"Job ID: {job['id']}"
+            )
+
+        # Monitor all Airbyte jobs
+
+        pending_jobs = {
+            job["jobId"]: job
+            for job in jobs
+        }
+
+        completed_jobs = []
+        start_time = time.monotonic()
+
+        while pending_jobs:
+
+            if time.monotonic() - start_time > MAX_WAIT_SECONDS:
+                raise TimeoutError(
+                    "Airbyte sync monitoring exceeded the time limit."
+                )
+
+            for job_id, job_info in list(pending_jobs.items()):
+
+                response = session.post(
+                    f"{base_url}/api/v1/jobs/get",
+                    json={"id": job_id},
+                    timeout=30,
+                )
+                response.raise_for_status()
+
+                job_status = (
+                    response.json()
+                    .get("job", {})
+                    .get("status", "")
+                    .lower()
+                )
+
+                print(
+                    f"{job_info['name']}: {job_status}"
+                )
+
+                if job_status in AIRBYTE_TERMINAL_STATUSES:
+
+                    completed_jobs.append({
+                        **job_info,
+                        "status": job_status,
+                    })
+
+                    del pending_jobs[job_id]
+
+            if pending_jobs:
+                time.sleep(AIRBYTE_POLL_INTERVAL)
+
+        # Validate final results
+
+        failed_jobs = [
+            job for job in completed_jobs
+            if job["status"] != "succeeded"
+        ]
+
+        if failed_jobs:
+            raise RuntimeError(
+                f"Airbyte sync failures: {failed_jobs}"
+            )
+
         print(
-            f"Airbyte completed successfully for "
-            f"{len(completed_jobs)} connections."
+            f"All {len(completed_jobs)} Airbyte syncs succeeded."
         )
 
         return completed_jobs
 
     # --------------------------------------------------
-    # TASK 2: RUN DATABRICKS BRONZE
+    # TASK 2: DATABRICKS BRONZE PROCESSING
     # --------------------------------------------------
 
-    @task
+    @task(execution_timeout=timedelta(hours=3))
     def run_bronze_notebook(airbyte_results):
 
-        # Reject failed Airbyte syncs.
-        # An empty list is valid when no connections are active.
+        if not airbyte_results:
+            raise ValueError(
+                "No Airbyte results received."
+            )
+
         if any(
             job["status"] != "succeeded"
             for job in airbyte_results
@@ -235,138 +244,123 @@ def cdebite_airbyte_ingestion():
 
         session, host = get_databricks_session()
 
-        print(
-            "Starting Databricks Bronze job. "
-            f"Airbyte jobs completed: {len(airbyte_results)}"
-        )
+        # Trigger Databricks job
 
         response = session.post(
             f"{host}/api/2.1/jobs/run-now",
-            json={
-                "job_id": DATABRICKS_JOB_ID
-            },
+            json={"job_id": DATABRICKS_JOB_ID},
             timeout=30,
         )
-
         response.raise_for_status()
 
         run_id = response.json()["run_id"]
 
-        start_time = time.time()
+        print(
+            f"Databricks run started. Run ID: {run_id}"
+        )
+
+        # Monitor Databricks job
+
+        start_time = time.monotonic()
 
         while True:
 
-            if time.time() - start_time > MAX_WAIT_SECONDS:
+            if time.monotonic() - start_time > MAX_WAIT_SECONDS:
                 raise TimeoutError(
-                    "Databricks Bronze job timed out."
+                    "Databricks Bronze job exceeded the time limit."
                 )
 
-            run_response = session.get(
+            response = session.get(
                 f"{host}/api/2.1/jobs/runs/get",
-                params={
-                    "run_id": run_id
-                },
+                params={"run_id": run_id},
                 timeout=30,
             )
+            response.raise_for_status()
 
-            run_response.raise_for_status()
-
-            run_data = run_response.json()
-
+            run_data = response.json()
             state = run_data.get("state", {})
 
-            life_cycle_state = state.get(
-                "life_cycle_state",
-                "",
-            )
-
-            result_state = state.get(
-                "result_state",
-                "",
-            )
+            lifecycle_state = state.get("life_cycle_state")
+            result_state = state.get("result_state")
 
             print(
-                f"Databricks run: {run_id}, "
-                f"lifecycle: {life_cycle_state}, "
+                f"Databricks lifecycle: {lifecycle_state}, "
                 f"result: {result_state}"
             )
 
-            if life_cycle_state in DATABRICKS_TERMINAL_STATES:
-                break
+            if lifecycle_state in DATABRICKS_TERMINAL_STATES:
+
+                if (
+                    lifecycle_state != "TERMINATED"
+                    or result_state != "SUCCESS"
+                ):
+                    raise RuntimeError(
+                        f"Bronze job failed. State: {state}"
+                    )
+
+                print(
+                    "Bronze processing completed successfully."
+                )
+
+                return {
+                    "run_id": run_id,
+                    "lifecycle_state": lifecycle_state,
+                    "result_state": result_state,
+                }
 
             time.sleep(DATABRICKS_POLL_INTERVAL)
 
-        if (
-            life_cycle_state != "TERMINATED"
-            or result_state != "SUCCESS"
-        ):
-            raise RuntimeError(
-                "Databricks Bronze job failed. "
-                f"Lifecycle: {life_cycle_state}, "
-                f"Result: {result_state}"
-            )
-
-        print("Databricks Bronze job completed successfully.")
-
-        return {
-            "run_id": run_id,
-            "life_cycle_state": life_cycle_state,
-            "result_state": result_state,
-        }
-
     # --------------------------------------------------
-    # TASK 3: RUN DBT
+    # TASK 3: DBT SILVER AND GOLD
     # --------------------------------------------------
 
-    @task
+    @task(execution_timeout=timedelta(hours=3))
     def run_dbt_build(bronze_result):
 
         if bronze_result["result_state"] != "SUCCESS":
-            raise RuntimeError(
-                "Bronze did not complete successfully. "
-                "Skipping dbt."
+            raise ValueError(
+                "Bronze processing did not succeed."
             )
 
-        conn = BaseHook.get_connection("databricks_cdebite")
+        connection = BaseHook.get_connection(
+            "databricks_cdebite"
+        )
 
-        environment = os.environ.copy()
-        environment["DATABRICKS_TOKEN"] = conn.password
+        env = os.environ.copy()
+        env["DATABRICKS_TOKEN"] = connection.password
 
-        print("Running dbt debug...")
+        project_dir = "/opt/airflow/dbt/cdebite_dbt"
+        profiles_dir = "/opt/airflow/config/dbt"
 
-        subprocess.run(
+        commands = [
             [
                 "dbt",
                 "debug",
-                "--project-dir",
-                DBT_PROJECT_DIR,
-                "--profiles-dir",
-                DBT_PROFILES_DIR,
-                "--target",
-                "dev",
+                "--project-dir", project_dir,
+                "--profiles-dir", profiles_dir,
+                "--target", "dev",
             ],
-            env=environment,
-            check=True,
-        )
-
-        print("Running dbt build...")
-
-        subprocess.run(
             [
                 "dbt",
                 "build",
-                "--project-dir",
-                DBT_PROJECT_DIR,
-                "--profiles-dir",
-                DBT_PROFILES_DIR,
-                "--target",
-                "dev",
+                "--project-dir", project_dir,
+                "--profiles-dir", profiles_dir,
+                "--target", "dev",
             ],
-            env=environment,
-            check=True,
-        )
+        ]
 
-        print("dbt build completed successfully.")
+        for command in commands:
+
+            subprocess.run(
+                command,
+                cwd=project_dir,
+                env=env,
+                check=True,
+            )
+
+        print(
+            "dbt models and tests completed successfully."
+        )
 
     # --------------------------------------------------
     # TASK DEPENDENCIES

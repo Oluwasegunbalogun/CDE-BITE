@@ -1,6 +1,7 @@
 terraform {
   backend "azurerm" {
-    storage_account_name = "cdebiteoob"
+    resource_group_name  = "rg-cdebite"
+    storage_account_name = "cdebite"
     container_name       = "tfstate"
     key                  = "cdebite.tfstate"
 

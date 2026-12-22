@@ -9,16 +9,15 @@ locals {
 }
 
 # RESOURCE GROUP
-resource "azurerm_resource_group" "cdebite" {
-  name     = "rg-cdebite"
-  location = "francecentral"
+data "azurerm_resource_group" "cdebite" {
+  name = "rg-cdebite"
 }
 
 # STORAGE ACCOUNT
 resource "azurerm_storage_account" "cdebite" {
-  name                            = "cdebiteoob"
-  resource_group_name             = azurerm_resource_group.cdebite.name
-  location                        = azurerm_resource_group.cdebite.location
+  name                            = "cdebitedata2026"
+  resource_group_name             = data.azurerm_resource_group.cdebite.name
+  location                        = data.azurerm_resource_group.cdebite.location
   account_tier                    = "Standard"
   account_replication_type        = "LRS"
   is_hns_enabled                  = true
@@ -126,8 +125,8 @@ resource "azurerm_storage_data_lake_gen2_path" "catalog_managed" {
 # DATABRICKS WORKSPACE
 resource "azurerm_databricks_workspace" "cdebite" {
   name                        = "dbw-cdebite"
-  resource_group_name         = azurerm_resource_group.cdebite.name
-  location                    = azurerm_resource_group.cdebite.location
+  resource_group_name         = data.azurerm_resource_group.cdebite.name
+  location                    = data.azurerm_resource_group.cdebite.location
   sku                         = "premium"
   managed_resource_group_name = "rg-cdebite-databricks-managed"
 
@@ -140,8 +139,8 @@ resource "azurerm_databricks_workspace" "cdebite" {
 # DATABRICKS ACCESS CONNECTOR
 resource "azurerm_databricks_access_connector" "cdebite" {
   name                = "ac-cdebite"
-  resource_group_name = azurerm_resource_group.cdebite.name
-  location            = azurerm_resource_group.cdebite.location
+  resource_group_name = data.azurerm_resource_group.cdebite.name
+  location            = data.azurerm_resource_group.cdebite.location
 
   identity {
     type = "SystemAssigned"
@@ -169,7 +168,7 @@ resource "azurerm_role_assignment" "databricks_file_events" {
   }
 
   scope = each.value == "EventGrid EventSubscription Contributor" ? (
-    azurerm_resource_group.cdebite.id
+    data.azurerm_resource_group.cdebite.id
     ) : (
     azurerm_storage_account.cdebite.id
   )

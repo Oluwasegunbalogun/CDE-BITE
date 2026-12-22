@@ -161,3 +161,11 @@ dbt/**/dbt_packages/
 # Python generated files
 __pycache__/
 .pytest_cache/
+
+# Docker and Airflow
+!.env.airflow.example
+airflow-logs/
+airflow-config/
+airflow-plugins/
+# Generated Airflow configuration
+airflow/config/airflow.cfg

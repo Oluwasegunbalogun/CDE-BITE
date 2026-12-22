@@ -1,0 +1,26 @@
+name: 'cdebite_dbt'
+version: '1.0.0'
+config-version: 2
+
+profile: 'cdebite_dbt'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  cdebite_dbt:
+    staging:
+      +schema: silver
+      +materialized: table
+
+    marts:
+      +schema: gold
+      +materialized: table

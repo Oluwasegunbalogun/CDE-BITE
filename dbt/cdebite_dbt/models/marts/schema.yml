@@ -1,0 +1,100 @@
+
+version: 2
+
+models:
+  - name: fct_order_economics
+    description: "Order-level financial performance fact table."
+
+    columns:
+      - name: order_id
+        description: "Unique identifier for each order."
+        data_tests:
+          - not_null
+          - unique
+
+      - name: order_status
+        data_tests:
+          - not_null
+
+      - name: currency
+        data_tests:
+          - not_null
+
+      - name: subtotal_amount
+        data_tests:
+          - not_null
+
+      - name: commission_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - complete
+                  - missing_rate
+                  - not_applicable
+
+  - name: fct_delivery_performance
+    description: "Order-level delivery and fulfilment performance fact table."
+
+    columns:
+      - name: order_id
+        data_tests:
+          - not_null
+          - unique
+
+      - name: order_status
+        data_tests:
+          - not_null
+
+      - name: delivery_outcome
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - completed
+                  - cancelled
+                  - in_transit
+                  - preparing
+                  - awaiting_preparation
+                  - unknown
+
+      - name: estimated_distance_km
+        data_tests:
+          - not_null
+  - name: fct_promo_performance
+    description: "Order-level promotional campaign performance fact table."
+
+    columns:
+      - name: order_id
+        data_tests:
+          - not_null
+          - unique
+
+      - name: promo_code
+        data_tests:
+          - not_null
+
+      - name: campaign_name
+        data_tests:
+          - not_null
+
+      - name: campaign_discount_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - percentage
+                  - fixed_amount
+
+      - name: target_city
+        data_tests:
+          - not_null
+
+      - name: actual_discount_amount
+        data_tests:
+          - not_null
+
+      - name: order_status
+        data_tests:
+          - not_null

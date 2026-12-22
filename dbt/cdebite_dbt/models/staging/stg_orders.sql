@@ -1,0 +1,21 @@
+SELECT
+    order_id,
+    user_id,
+    restaurant_id,
+    courier_id,
+    LOWER(TRIM(order_status)) AS order_status,
+    CAST(placed_at AS TIMESTAMP) AS placed_at,
+    CAST(preparing_at AS TIMESTAMP) AS preparing_at,
+    CAST(picked_up_at AS TIMESTAMP) AS picked_up_at,
+    CAST(delivered_at AS TIMESTAMP) AS delivered_at,
+    CAST(cancelled_at AS TIMESTAMP) AS cancelled_at,
+    CAST(updated_at AS TIMESTAMP) AS updated_at,
+    CAST(subtotal_amount AS DECIMAL(12, 2)) AS subtotal_amount,
+    CAST(delivery_fee AS DECIMAL(12, 2)) AS delivery_fee,
+    CAST(discount_amount AS DECIMAL(12, 2)) AS discount_amount,
+    CAST(total_amount AS DECIMAL(12, 2)) AS total_amount,
+    UPPER(TRIM(promo_code)) AS promo_code,
+    delivery_latitude,
+    delivery_longitude,
+    'EUR' AS currency
+FROM {{ source('bronze', 'postgres_orders') }}

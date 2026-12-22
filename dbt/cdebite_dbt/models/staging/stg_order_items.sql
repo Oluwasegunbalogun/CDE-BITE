@@ -1,0 +1,16 @@
+SELECT
+    order_item_id,
+    order_id,
+
+    TRIM(item_name) AS item_name,
+UPPER(TRIM(item_category)) AS item_category,
+
+    CAST(quantity AS INT) AS quantity,
+    CAST(unit_price AS DECIMAL(12, 2)) AS unit_price,
+    CAST(line_total AS DECIMAL(12, 2)) AS line_total,
+
+    CAST(created_at AS TIMESTAMP) AS created_at,
+
+    'EUR' AS currency
+
+FROM {{ source('bronze', 'postgres_order_items') }}

@@ -210,12 +210,8 @@ Configure the Airflow connections, environment variables and the mounted dbt pro
 
 ## Limitations and next steps
 
-- The full Airflow run has not yet passed end to end. DAG import checks pass, and the dbt execution step needs a fix.
-- The promotional discount warning needs investigation.
-- Bronze infers each JSON schema from one sample record. Fields absent from that record are dropped. Inferring from all rows would fix this.
-- Bronze overwrites its tables on every run. Incremental loading is a next step.
+- Bronze overwrites its tables on every run. Incremental loading will be required once record increases.
 - Airflow runs on a local machine.
-- Power BI reporting is outside the current scope.
 
 ## Author
 

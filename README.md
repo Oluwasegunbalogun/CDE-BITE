@@ -1,433 +1,222 @@
 # CDE-BITE
 
-## 1. Project Overview
+CDE-BITE is an end-to-end data engineering project for a food delivery business operating in Lisbon, Porto, Braga and Coimbra. It brings data from three source systems into an Azure lakehouse and models it for delivery, order economics and promotion analysis.
+
+## Contents
+
+- [Business problems](#business-problems)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Data sources](#data-sources)
+- [Transformation layers](#transformation-layers)
+- [Business and calculation assumptions](#business-and-calculation-assumptions)
+- [Orchestration](#orchestration)
+- [Data quality](#data-quality)
+- [Infrastructure and security](#infrastructure-and-security)
+- [Continuous integration](#continuous-integration)
+- [Repository structure](#repository-structure)
+- [Getting started](#getting-started)
+- [Limitations and next steps](#limitations-and-next-steps)
+
+## Business problems
+
+| Problem | Question the data should answer | Gold model |
+|---|---|---|
+| Order profitability is unclear | What does each order contribute after refunds and other order-level amounts? | `fct_order_economics` |
+| Delivery delays are hard to explain | How long do deliveries take, and what was the outcome? | `fct_delivery_performance` |
+| Promotion results are hard to verify | Which promotions were used, and did they follow campaign rules? | `fct_promo_performance` |
+
+Data quality runs across all three. Retried payments, repeated GPS pings and hand-maintained spreadsheets distort the numbers unless one set of rules handles them.
+
+## Architecture
+
+![CDE-BITE architecture](docs/architecture.png)
+
+Apache Airflow orchestrates the Airbyte sync, the Databricks Bronze notebook and the dbt run. Terraform provisions the Azure infrastructure.
+
+## Technology stack
+
+| Area | Technology |
+|---|---|
+| Source systems | PostgreSQL, AWS S3, Google Sheets |
+| Ingestion | Airbyte |
+| Cloud platform | Microsoft Azure |
+| Infrastructure as code | Terraform |
+| Data lake | Azure Data Lake Storage Gen2 |
+| Processing | Azure Databricks, PySpark |
+| Table format | Delta Lake |
+| Transformation and testing | dbt Core, dbt-databricks |
+| Orchestration | Apache Airflow |
+| Containers | Docker, Docker Compose |
+| Version control and CI | Git, GitHub Actions |
+
+## Data sources
+
+The project ingests 12 datasets and 235,793 records.
+
+| Source | Dataset | Rows validated |
+|---|---|---:|
+| Supabase PostgreSQL | users | 2,000 |
+| Supabase PostgreSQL | restaurants | 120 |
+| Supabase PostgreSQL | couriers | 150 |
+| Supabase PostgreSQL | orders | 15,500 |
+| Supabase PostgreSQL | order_items | 38,754 |
+| Supabase PostgreSQL | payments | 17,327 |
+| AWS S3 | app_events | 77,490 |
+| AWS S3 | driver_gps_pings | 80,073 |
+| Google Sheets | courier_shifts_incentives | 3,472 |
+| Google Sheets | marketing_campaigns_promos | 5 |
+| Google Sheets | restaurant_commission_contracts | 240 |
+| Google Sheets | support_refunds_disputes | 662 |
+
+The counts were checked in the Landing layer.
+
+## Transformation layers
+
+| Layer | Built with | What happens |
+|---|---|---|
+| Landing | Airbyte | Stores the extracted files |
+| Bronze | PySpark | Expands the Airbyte JSON payload into Delta tables and drops Airbyte metadata columns. Business values stay as received |
+| Silver | dbt staging models | Cleans and standardises the data and applies business rules |
+| Gold | dbt marts | Builds the three analytical fact tables |
+
+The dbt project is in `dbt/cdebite_dbt/` and uses the `cdebite` Unity Catalog. The runtime profile stays outside the repository.
+
+## Business and calculation assumptions
+
+These rules shape the numbers in the Silver and Gold layers.
+
+| Area | Assumption or rule | Effect on the numbers |
+|---|---|---|
+| Payment revenue | Only payments with `payment_status = 'succeeded'` count as collected | Failed attempts add no revenue |
+| Refunds | Refunds are classified by status. Approved and pending amounts stay separate | A refund request is not treated as a completed refund |
+| Delivery duration | Measured from `picked_up_at` to `delivered_at` | The metric covers the delivery leg, not preparation time |
+| Timestamps | Order timestamps are the source of truth | Orders are not forced to match courier shift records |
+| Courier base pay | Shift-level base pay is excluded from order profitability | Order contribution is stated before courier base pay |
+| Courier shifts | Shift and incentive records are kept separately | Shift costs are not allocated to orders without reliable evidence |
+| GPS pings | Repeats are removed by ping ID, keeping the earliest receipt | Duplicate pings do not inflate activity |
+
+Order contribution is a partial measure. It is not accounting profit.
+
+## Orchestration
+
+The main DAG, `dags/cdebite_airbyte_ingestion.py`, runs three stages in order:
 
-CDE-BITE is an end-to-end data engineering project that integrates operational data from multiple sources into an Azure-based lakehouse.
-
-The project demonstrates cloud infrastructure provisioning, data ingestion, data processing, transformation, orchestration, and data quality testing.
-
-The solution uses a medallion architecture with Bronze, Silver, and Gold data layers.
-
-## 2. Project Objectives
-
-The project aims to:
-
-- Integrate data from multiple operational sources.
-- Automate data ingestion into Azure Data Lake Storage Gen2.
-- Process raw data into Delta tables.
-- Transform Bronze data into structured Silver and Gold datasets.
-- Orchestrate pipeline execution using Apache Airflow.
-- Implement data quality checks and reconciliation tests.
-- Provision cloud infrastructure using Terraform.
-- Apply version control and automated repository checks using GitHub Actions.
-
-## 3. Architecture
-
-The pipeline follows a medallion architecture.
-
-### Data Sources
-
-The project integrates data from:
-
-- Supabase PostgreSQL.
-- AWS S3 Parquet datasets.
-- Private Google Sheets.
-
-### Data Ingestion
-
-Airbyte extracts data from the source systems and loads it into Azure Data Lake Storage Gen2.
-
-The Landing layer stores the ingested datasets before downstream processing.
-
-### Bronze Layer
-
-Azure Databricks processes the landed datasets using PySpark notebooks.
-
-The notebooks write the datasets as Delta tables in the Bronze schema.
-
-The Bronze layer preserves source-level data for downstream transformations.
-
-### Silver Layer
-
-dbt transforms Bronze datasets into cleaned and structured tables.
-
-The Silver models apply business logic, standardization, and data preparation for analytical use.
-
-### Gold Layer
-
-dbt builds analytical marts in the Gold schema.
-
-The analytical models support:
-
-- Delivery performance analysis.
-- Order economics analysis.
-- Promotional performance analysis.
-
-### Orchestration
-
-Apache Airflow coordinates the pipeline stages, including Airbyte synchronization, Databricks Bronze processing, and dbt execution.
-
-### Architecture Flow
-
-```text
-Supabase PostgreSQL ─┐
-AWS S3 ──────────────┼──> Airbyte
-Google Sheets ──────┘       |
-                            v
-                   Azure Data Lake
-                       Landing
-                            |
-                            v
-                     Azure Databricks
-                         PySpark
-                            |
-                            v
-                         Bronze
-                       Delta Lake
-                            |
-                            v
-                           dbt
-                            |
-                 ┌──────────┴──────────┐
-                 v                     v
-               Silver                 Gold
-           Cleaned Data         Analytical Marts
-
-       Apache Airflow orchestrates pipeline execution.
-       Terraform provisions Azure infrastructure.
-```
-
-## 4. Technology Stack
-
-| Area                   | Technology                        |
-| ---------------------- | --------------------------------- |
-| Source systems         | PostgreSQL, AWS S3, Google Sheets |
-| Data ingestion         | Airbyte                           |
-| Cloud platform         | Microsoft Azure                   |
-| Infrastructure as Code | Terraform                         |
-| Data lake              | Azure Data Lake Storage Gen2      |
-| Data processing        | Azure Databricks, PySpark         |
-| Table format           | Delta Lake                        |
-| Data transformation    | dbt Core, dbt-databricks          |
-| Orchestration          | Apache Airflow                    |
-| Version control        | Git, GitHub                       |
-| Continuous Integration | GitHub Actions                    |
-
-## 5. Cloud Infrastructure
-
-Terraform provisions and manages the Azure infrastructure.
-
-The deployment includes:
-
-- Azure Resource Group.
-- Azure Storage Account with hierarchical namespace enabled.
-- Azure Data Lake Storage filesystem.
-- Data lake directory structure.
-- Azure Databricks Access Connector.
-- Unity Catalog storage credential.
-- Unity Catalog external location.
-- Required storage access permissions.
-
-### Azure Configuration
-
-| Setting             | Value          |
-| ------------------- | -------------- |
-| Resource Group      | rg-cdebite     |
-| Storage Account     | cdebiteoob     |
-| Storage Filesystem  | cdebite        |
-| Azure Region        | France Central |
-| Unity Catalog       | cdebite        |
-| Infrastructure Tool | Terraform      |
-
-The data lake uses separate Landing, Bronze, and managed storage paths.
-
-The Terraform backend stores remote state in Azure Storage and uses Azure CLI authentication with Microsoft Entra ID.
-
-The project uses managed identity and role-based access control for supported storage access operations.
-
-## 6. Data Ingestion
-
-Airbyte handles ingestion from the three source systems.
-
-### PostgreSQL Datasets
-
-| Dataset     | Rows Validated |
-| ----------- | -------------: |
-| Users       |          2,000 |
-| Restaurants |            120 |
-| Couriers    |            150 |
-| Orders      |         15,500 |
-| Order Items |         38,754 |
-| Payments    |         17,327 |
-
-### AWS S3 Datasets
-
-| Dataset          | Rows Validated |
-| ---------------- | -------------: |
-| App Events       |         77,490 |
-| Driver GPS Pings |         80,073 |
-
-### Google Sheets Datasets
-
-| Dataset                         | Rows Validated |
-| ------------------------------- | -------------: |
-| Courier Shifts and Incentives   |          3,472 |
-| Marketing Campaigns and Promos  |              5 |
-| Restaurant Commission Contracts |            240 |
-| Support Refunds and Disputes    |            662 |
-
-The ingestion checks confirmed the expected datasets and row counts in the Landing layer.
-
-## 7. Data Transformation
-
-The dbt project is located at:
-
-```text
-dbt/cdebite_dbt/
-```
-
-It contains:
-
-- Bronze source definitions.
-- Staging models for the Silver layer.
-- Analytical marts for the Gold layer.
-- Custom schema naming logic.
-- Singular SQL data quality tests.
-
-The project uses the `cdebite` Unity Catalog.
-
-### Silver Models
-
-The staging models prepare source datasets for analytical processing.
-
-### Gold Models
-
-The analytical marts include:
-
-- `fct_delivery_performance`
-- `fct_order_economics`
-- `fct_promo_performance`
-
-The models are materialized as tables in their respective schemas.
-
-The dbt runtime profile is maintained outside this repository to keep connection credentials separate from source control.
-
-## 8. Orchestration
-
-Apache Airflow coordinates pipeline execution.
-
-The main DAG follows this sequence:
-
-1. Trigger Airbyte synchronization.
-2. Execute the Databricks Bronze notebook.
+1. Trigger the Airbyte syncs.
+2. Run the Databricks Bronze notebook.
 3. Run dbt transformations and tests.
 
-A separate test DAG supports execution against existing Landing data when no active Airbyte connections are available.
+The test DAG, `dags/cdebite_airbyte_ingestion_test.py`, runs against existing Landing data when no Airbyte connection is active. Airflow runs locally with Docker Compose. Connections and credentials stay outside the repository.
 
-Airflow runs in a separate local Docker Compose environment.
+## Data quality
 
-Its runtime configuration, connection definitions, and credentials remain outside this repository.
+The dbt project defines 31 tests. In the reported run, 30 passed, 1 raised a warning and none failed. The warning relates to promotional discount validation.
 
-## 9. Data Quality and Validation
+The checks cover:
 
-Data quality checks help verify data consistency, business rules, and transformation results.
+- Delivery duration, outcome mapping and timestamp order
+- Estimated distance validity
+- Order totals, order economics and gross platform revenue reconciliation
+- Promotion campaign dates, discount rules and expected discounts
+- Refund amounts
 
-The dbt test suite includes checks for:
+## Infrastructure and security
 
-- Delivery duration reconciliation.
-- Delivery outcome mapping.
-- Delivery timestamp chronology.
-- Estimated distance validity.
-- Gross platform revenue reconciliation.
-- Order economics reconciliation.
-- Order total reconciliation.
-- Promotional campaign date validity.
-- Promotional discount rule consistency.
-- Expected promotional discount validity.
-- Refund amount validity.
+Terraform provisions the resource group, a storage account with hierarchical namespace, the Data Lake filesystem and directories, the Databricks Access Connector, the Unity Catalog storage credential and external location, and the required access permissions.
 
-### Validation Results
+| Setting | Value |
+|---|---|
+| Resource group | `rg-cdebite` |
+| Storage filesystem | `cdebite` |
+| Region | France Central |
+| Unity Catalog | `cdebite` |
 
-| Validation                         | Result    |
-| ---------------------------------- | --------- |
-| PostgreSQL ingestion checks        | Passed    |
-| AWS S3 ingestion checks            | Passed    |
-| Google Sheets ingestion checks     | Passed    |
-| Bronze Delta table creation        | Validated |
-| dbt tests passed                   | 30        |
-| dbt warnings                       | 1         |
-| dbt errors                         | 0         |
-| Terraform formatting               | Passed    |
-| Terraform configuration validation | Passed    |
+Terraform state is stored remotely in Azure Storage and accessed through Azure CLI authentication with Microsoft Entra ID.
 
-One dbt warning remains relating to promotional discount validation. No dbt test errors were recorded in the reported test run.
+- Secrets, local environment files and Terraform state are excluded from version control.
+- Databricks, Airflow and dbt credentials stay outside the repository.
+- Azure storage access uses Microsoft Entra ID and managed identity where supported.
 
-## 10. Repository Structure
+## Continuous integration
+
+GitHub Actions runs four checks on pushes and pull requests to `main`:
+
+1. Terraform formatting and configuration validation
+2. Python validation
+3. dbt project parsing
+4. Airflow and Docker validation
+
+The workflow does not deploy infrastructure or run the data pipeline.
+
+## Repository structure
 
 ```text
 CDE-BITE/
-│
-├── .github/
-│   └── workflows/
-│       └── ci.yml
-│
+├── .github/workflows/ci.yml
+├── docs/architecture.png
 ├── dags/
-│   ├── cdebite_airbyte_ingestion.py
-│   └── cdebite_airbyte_ingestion_test.py
-│
-├── dbt/
-│   └── cdebite_dbt/
-│       ├── analyses/
-│       ├── macros/
-│       ├── models/
-│       │   ├── staging/
-│       │   └── marts/
-│       ├── seeds/
-│       ├── snapshots/
-│       ├── tests/
-│       ├── dbt_project.yml
-│       └── README.md
-│
+├── dbt/cdebite_dbt/
+│   ├── macros/
+│   ├── models/staging/
+│   ├── models/marts/
+│   └── tests/
 ├── terraform/
-│   ├── backend.tf
-│   ├── main.tf
-│   ├── provider.tf
-│   └── .terraform.lock.hcl
-│
 ├── .gitignore
 ├── LICENSE
 └── README.md
 ```
 
-## 11. Continuous Integration
-
-GitHub Actions provides automated repository checks on pushes and pull requests targeting the `main` branch.
-
-The current workflow checks:
-
-1. Terraform formatting.
-2. Terraform initialization without the remote backend.
-3. Terraform configuration validity.
-
-The workflow does not deploy infrastructure or execute the data pipeline.
-
-These checks help identify Terraform configuration issues before changes are merged.
-
-## 12. Security and Configuration Management
-
-The repository follows these security practices:
-
-- Secrets and local environment files are excluded from version control.
-- Terraform state files and backups are excluded from version control.
-- Databricks and Airflow runtime credentials remain outside the repository.
-- dbt connection profiles remain outside the repository.
-- Azure storage access uses Microsoft Entra ID and managed identity where supported.
-- Runtime configuration is separated from application code.
-
-No credentials or access tokens should be committed to this repository.
-
-## 13. Getting Started
+## Getting started
 
 ### Prerequisites
 
-The following tools and services are required to run the project:
+- Git, Python, Docker and Docker Compose
+- Terraform and Azure CLI
+- An Azure subscription and Databricks workspace
+- Airbyte, Apache Airflow, dbt Core and the dbt-databricks adapter
 
-- Git.
-- Terraform.
-- Azure CLI.
-- An Azure subscription with the required permissions.
-- An Azure Databricks workspace.
-- Airbyte.
-- Apache Airflow.
-- Docker and Docker Compose.
-- Python.
-- dbt Core.
-- dbt Databricks adapter.
-
-### Clone the Repository
+### Clone the repository
 
 ```bash
 git clone https://github.com/Oluwasegunbalogun/CDE-BITE.git
 cd CDE-BITE
 ```
 
-### Terraform Validation
-
-Navigate to the Terraform directory:
+### Validate Terraform
 
 ```bash
 cd terraform
-```
-
-Check formatting:
-
-```bash
 terraform fmt -check -recursive
-```
-
-Initialize Terraform without connecting to the remote backend:
-
-```bash
 terraform init -backend=false
-```
-
-Validate the configuration:
-
-```bash
 terraform validate
+cd ..
 ```
 
-For normal infrastructure operations, configure Azure CLI authentication and ensure the remote Terraform state backend is accessible before running Terraform initialization with the backend enabled.
+To change real infrastructure, sign in with Azure CLI and initialise with the remote backend enabled.
 
-### dbt Validation
+### Build the dbt models
 
-Navigate to the dbt project:
+Set up your dbt profile and environment variables first.
 
 ```bash
 cd dbt/cdebite_dbt
-```
-
-Configure the external dbt profile and required environment variables before running:
-
-```bash
 dbt debug --target dev
-```
-
-Build the project:
-
-```bash
 dbt build --target dev
 ```
 
-The dbt profile and credentials are maintained outside the repository.
+### Run Airflow
 
-### Airflow
+Configure the Airflow connections, environment variables and the mounted dbt project and profile paths. Start the containers, then enable the DAG.
 
-The Airflow environment runs separately through Docker Compose.
+## Limitations and next steps
 
-Configure the required Airflow connections, runtime environment variables, and mounted dbt project and profile paths before enabling the DAGs.
+- The full Airflow run has not yet passed end to end. DAG import checks pass, and the dbt execution step needs a fix.
+- The promotional discount warning needs investigation.
+- Bronze infers each JSON schema from one sample record. Fields absent from that record are dropped. Inferring from all rows would fix this.
+- Bronze overwrites its tables on every run. Incremental loading is a next step.
+- Airflow runs on a local machine.
+- Power BI reporting is outside the current scope.
 
-## 14. Known Limitations and Outstanding Work
+## Author
 
-The following items remain outside the completed implementation or require further attention:
-
-- Power BI reporting is outside the current implementation scope.
-- Azure Storage data-plane operations currently return an `AccountIsDisabled` error. This prevents access to the remote Terraform state backend and requires resolution before further remote Terraform operations.
-- The current GitHub Actions workflow validates Terraform configuration but does not deploy infrastructure or run the complete data pipeline.
-- The promotional discount data quality warning requires further investigation.
-
-The Azure Storage access issue does not change the successful Terraform configuration validation result. However, remote state access and infrastructure operations remain blocked until the storage issue is resolved.
-
-## 15. Project Scope
-
-CDE-BITE demonstrates an end-to-end data engineering workflow covering:
-
-- Multi-source data ingestion.
-- Azure cloud infrastructure provisioning.
-- Data lake storage.
-- PySpark and Delta Lake processing.
-- Bronze, Silver, and Gold data layers.
-- dbt transformations and data quality testing.
-- Apache Airflow orchestration.
-- Git-based version control.
-- GitHub Actions continuous integration.
+Oluwasegun Balogun

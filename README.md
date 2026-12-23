@@ -30,7 +30,7 @@ Data quality runs across all three. Retried payments, repeated GPS pings and han
 
 ## Architecture
 
-![CDE-BITE architecture](docs/architecture.png)
+![CDE-BITE architecture](architecture.png)
 
 Apache Airflow orchestrates the Airbyte sync, the Databricks Bronze notebook and the dbt run. Terraform provisions the Azure infrastructure.
 
